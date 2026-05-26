@@ -1,0 +1,166 @@
+// Main app — orchestrates screens, scoring, tweaks
+
+const { useState: useStateA, useEffect: useEffectA, useMemo: useMemoA } = React;
+
+function pickResult(pct) {
+  return window.RESULTS.find(r => pct >= r.min && pct <= r.max) || window.RESULTS[window.RESULTS.length - 1];
+}
+
+const TWEAK_DEFAULTS = /*EDITMODE-BEGIN*/{
+  "showFrame": true
+}/*EDITMODE-END*/;
+
+function App() {
+  const [t, setTweak] = useTweaks(TWEAK_DEFAULTS);
+  const [demoJump, setDemoJump] = useStateA('none');
+
+  const [stage, setStage] = useStateA('cover'); // cover | quiz | analyzing | result
+  const [idx, setIdx] = useStateA(0);
+  const [answers, setAnswers] = useStateA({}); // qid -> {k, s}
+  const [showShare, setShowShare] = useStateA(false);
+
+  const total = window.QUESTIONS.length;
+  const q = window.QUESTIONS[idx];
+
+  const start = () => { setStage('quiz'); setIdx(0); setAnswers({}); };
+  const pick = (opt) => {
+    setAnswers(a => ({ ...a, [q.id]: { k: opt.k, s: opt.s } }));
+    setTimeout(() => {
+      if (idx < total - 1) setIdx(idx + 1);
+      else setStage('analyzing');
+    }, 380);
+  };
+  const back = () => { if (idx > 0) setIdx(idx - 1); };
+
+  // demo jumping (transient, not persisted)
+  useEffectA(() => {
+    if (demoJump === 'none') return;
+    if (demoJump === 'cover') setStage('cover');
+    else if (demoJump === 'quiz') { setStage('quiz'); setIdx(0); }
+    else if (demoJump === 'analyzing') setStage('analyzing');
+    else if (demoJump.startsWith('result-')) {
+      const map = { S: 5, A: 4, B: 3, C: 2.4, D: 1.5 };
+      fillDemo(map[demoJump.slice(7)] || 3);
+      setStage('result');
+    }
+    setDemoJump('none');
+    // eslint-disable-next-line
+  }, [demoJump]);
+
+  function fillDemo(avgScore) {
+    const a = {};
+    window.QUESTIONS.forEach((q) => {
+      // jitter ±1
+      const s = Math.max(1, Math.min(5, Math.round(avgScore + (Math.random() - 0.5) * 1.4)));
+      a[q.id] = { k: 'X', s };
+    });
+    setAnswers(a);
+  }
+
+  // scoring
+  const { scores, totalPct, result } = useMemoA(() => {
+    const total = Object.values(answers).reduce((sum, v) => sum + v.s, 0);
+    const pct = Math.round((total / 75) * 100);
+    const dimSums = {}; const dimCount = {};
+    window.QUESTIONS.forEach((qq) => {
+      const ans = answers[qq.id];
+      if (!ans) return;
+      dimSums[qq.dim] = (dimSums[qq.dim] || 0) + ans.s;
+      dimCount[qq.dim] = (dimCount[qq.dim] || 0) + 1;
+    });
+    const scores = {};
+    window.DIMENSIONS.forEach((d) => {
+      scores[d.key] = dimCount[d.key] ? dimSums[d.key] / dimCount[d.key] : 0;
+    });
+    return { scores, totalPct: pct, result: pickResult(pct) };
+  }, [answers]);
+
+  let screen;
+  if (stage === 'cover') screen = <CoverScreen onStart={start} />;
+  else if (stage === 'quiz') screen = (
+    <QuestionScreen
+      index={idx} total={total}
+      question={q}
+      selected={answers[q.id]?.k}
+      onPick={pick}
+      onBack={back}
+    />
+  );
+  else if (stage === 'analyzing') screen = (
+    <AnalyzingScreen onDone={() => setStage('result')} />
+  );
+  else screen = (
+    <ResultScreen
+      scores={scores} totalPct={totalPct} result={result}
+      onRestart={() => { setStage('cover'); setAnswers({}); setIdx(0); }}
+      onShare={() => setShowShare(true)}
+    />
+  );
+
+  const content = (
+    <div style={{
+      width: '100%', height: '100%', position: 'relative',
+      fontFamily: '-apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "PingFang SC", "Noto Sans SC", system-ui, sans-serif',
+    }}>
+      {screen}
+      {showShare && (
+        <ShareCardModal
+          scores={scores} totalPct={totalPct} result={result}
+          onClose={() => setShowShare(false)}
+        />
+      )}
+    </div>
+  );
+
+  // Always render with iOS frame for h5 mobile feel
+  return (
+    <div style={{
+      width: '100vw', minHeight: '100vh',
+      display: 'flex', alignItems: 'center', justifyContent: 'center',
+      background: '#F5F5F7',
+      padding: '20px 0', overflow: 'auto',
+    }}>
+      {t.showFrame ? (
+        <IOSDevice width={390} height={780} dark={false}>
+          {content}
+        </IOSDevice>
+      ) : (
+        <div style={{
+          width: 390, height: 780, borderRadius: 28, overflow: 'hidden',
+          boxShadow: '0 20px 60px rgba(0,0,0,0.12), 0 0 0 1px rgba(0,0,0,0.04)',
+        }}>
+          {content}
+        </div>
+      )}
+
+      {/* Tweaks panel */}
+      <TweaksPanel title="Tweaks">
+        <TweakSection title="预览">
+          <TweakToggle label="iPhone 外框"
+            value={t.showFrame}
+            onChange={(v) => setTweak('showFrame', v)} />
+        </TweakSection>
+        <TweakSection title="跳转到">
+          <TweakSelect
+            label="阶段"
+            value={demoJump}
+            onChange={setDemoJump}
+            options={[
+              { value: 'none',       label: '— 当前 —' },
+              { value: 'cover',      label: '封面页' },
+              { value: 'quiz',       label: '答题（Q1）' },
+              { value: 'analyzing',  label: '分析过渡' },
+              { value: 'result-S',   label: '结果：天生独行者 (85-100%)' },
+              { value: 'result-A',   label: '结果：差一把火的实干家 (70-84%)' },
+              { value: 'result-B',   label: '结果：有想法的潜行者 (55-69%)' },
+              { value: 'result-C',   label: '结果：团队型选手 (40-54%)' },
+              { value: 'result-D',   label: '结果：稳健生活家 (15-39%)' },
+            ]}
+          />
+        </TweakSection>
+      </TweaksPanel>
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById('root')).render(<App />);
